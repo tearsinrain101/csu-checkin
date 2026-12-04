@@ -1,10 +1,7 @@
 name: 平安打卡
-run-name: ${{ github.event_name == 'schedule' && '每日平安打卡及补触发' || (github.event_name == 'push' || inputs.mode == 'checkin') && '手动补打平安打卡' || '手动验证与邮件测试（不提交打卡）' }}
+run-name: ${{ github.event_name == 'schedule' && '每日平安打卡及补触发' || inputs.mode == 'checkin' && '手动补打平安打卡' || '手动验证与邮件测试（不提交打卡）' }}
 
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/checkin.yml']
   schedule:
     # 北京时间 20:13 首次触发，后续时段补触发。
     - cron: '13,43 12-14 * * *'
@@ -42,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CHECKIN_EXECUTION_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push' || inputs.mode == 'checkin') && 'checkin' || 'verify' }}
+      CHECKIN_EXECUTION_MODE: ${{ (github.event_name == 'schedule' || inputs.mode == 'checkin') && 'checkin' || 'verify' }}
     steps:
       - uses: actions/checkout@v7
         with:

@@ -2,10 +2,11 @@ name: 平安打卡
 run-name: ${{ github.event_name == 'schedule' && '每日平安打卡及补触发' || inputs.mode == 'checkin' && '手动补打平安打卡' || '手动验证与邮件测试（不提交打卡）' }}
 
 on:
-  schedule:
-    # 北京时间 20:13 首次触发，后续时段补触发。
-    - cron: '13,43 12-14 * * *'
-    - cron: '3,13,23,43 15 * * *'
+  # 用户已暂停自动打卡与邮件通知；恢复须由用户明确要求。
+  # schedule:
+  # # 北京时间 20:13 首次触发，后续时段补触发。
+  # - cron: '13,43 12-14 * * *'
+  # - cron: '3,13,23,43 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -35,7 +36,8 @@ concurrency:
 
 jobs:
   checkin:
-    if: (github.event_name == 'workflow_dispatch' && inputs.mode != 'checkin') || vars.CHECKIN_ENABLED == 'true'
+    # 暂停期间，手动和延迟触发也不执行。
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -110,7 +112,8 @@ jobs:
           key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}-checkpoint
       - name: 邮件通知
         id: mail
-        if: always() && ((env.CHECKIN_EXECUTION_MODE == 'checkin' && steps.result.outputs.notify == 'true') || (env.CHECKIN_EXECUTION_MODE == 'verify' && inputs.notify_email))
+        # 邮件通知单独停用，恢复打卡时也需明确决定是否恢复邮件。
+        if: ${{ false }}
         env:
           SMTP_USERNAME: ${{ secrets.MAIL_SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.MAIL_SMTP_PASSWORD }}

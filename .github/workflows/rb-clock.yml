@@ -1,0 +1,48 @@
+name: RB-03 clock probe
+run-name: RB-03 clock probe
+on:
+  workflow_dispatch:
+    inputs:
+      planned_bjt:
+        description: 'Planned time in Beijing (YYYY-MM-DD HH:MM)'
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  clock:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Measure start time
+        shell: python
+        env:
+          PLANNED_BJT: ${{ inputs.planned_bjt }}
+        run: |
+          from datetime import datetime, timezone, timedelta
+          import os
+
+          bjt = timezone(timedelta(hours=8))
+          actual = datetime.now(bjt)
+          fmt = "%Y-%m-%d %H:%M"
+          raw = os.environ["PLANNED_BJT"]
+          try:
+              planned = datetime.strptime(raw, fmt).replace(tzinfo=bjt)
+              if planned.strftime(fmt) != raw:
+                  raise ValueError
+          except ValueError:
+              raise SystemExit("Invalid planned time. Use YYYY-MM-DD HH:MM in Beijing time.") from None
+
+          delta = (actual - planned).total_seconds()
+          report = (
+              "### RB-03 clock probe\n\n"
+              f"- Planned BJT: {planned.isoformat()}\n"
+              f"- Actual BJT: {actual.isoformat(timespec='milliseconds')}\n"
+              f"- Actual UTC: {actual.astimezone(timezone.utc).isoformat(timespec='milliseconds')}\n"
+              f"- Offset seconds (positive means late): {delta:+.3f}\n"
+          )
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)

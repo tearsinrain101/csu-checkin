@@ -42,10 +42,10 @@ class DailyStateTests(unittest.TestCase):
         state.before(self.root, self.day)
         self.assertFalse(state.capture(self.root, self.day)['notify'])
 
-    def test_success_after_failure_sends_new_result(self):
+    def test_success_after_failure_does_not_send_a_second_mail(self):
         self.cached('failed', notified=True)
         self.current('submitted')
-        self.assertTrue(state.capture(self.root, self.day)['notify'])
+        self.assertFalse(state.capture(self.root, self.day)['notify'])
 
     def test_failed_mail_is_retried_without_resubmitting(self):
         self.cached('submitted', notified=False)

@@ -14,10 +14,10 @@ LABELS = {
     'submitted': '打卡成功（已复查）',
     'already_checked': '今日已打卡',
     'submitted_unconfirmed': '提交后尚未确认，请检查',
-    'window_closed': '任务等待期间跨日，未打卡',
+    'window_closed': '超出执行时段，本次未打卡',
     'outside_period': '学校当前不允许打卡，未打卡',
     'out_of_range': '位置校验未通过，未打卡',
-    'failed': '任务失败，请检查',
+    'failed': '自动打卡失败，请检查',
 }
 
 
@@ -28,10 +28,12 @@ def build_message(sender, recipient, state, *, event, job_status, run_url, curre
         detail = '这是手动测试通知，本次没有提交打卡。'
     else:
         phase = state.get('phase', '')
-        label = LABELS.get(phase, '任务未完成，请检查')
+        label = LABELS.get(phase, '未能确认打卡结果，请检查')
         if job_status != 'success' and phase in {'submitted', 'already_checked'}:
-            label += '；后续工作流步骤异常'
-        detail = '结果：' + LABELS.get(phase, '任务没有留下完成记录，请查看运行日志。')
+            label += '（后续步骤异常）'
+        detail = LABELS.get(phase, '工作流未返回完整结果，暂时无法判断今天是否已打卡。')
+        if phase not in {'submitted', 'already_checked'}:
+            detail += '\n请在学校页面查看今天的记录，确认未打卡后再手动补打。'
     message = EmailMessage()
     message['Subject'] = f'[平安打卡] {current:%Y-%m-%d} {label}'
     message['From'] = sender
@@ -41,7 +43,7 @@ def build_message(sender, recipient, state, *, event, job_status, run_url, curre
     lines = [f'北京时间：{current:%Y-%m-%d %H:%M:%S}', detail]
     if (event == 'schedule' or execution_mode == 'checkin') and state.get('planned_at'):
         lines.append('计划时间：' + str(state['planned_at']))
-    lines += ['GitHub 工作流状态：' + job_status, '运行记录：' + run_url,
+    lines += ['GitHub 打卡任务状态：' + job_status, '运行记录：' + run_url,
               '', '此邮件不包含学校账号、密码、Cookie、token 或经纬度。']
     message.set_content('\n'.join(lines))
     return message
@@ -56,13 +58,17 @@ def main():
         return 1
     for secret in (username, password, recipient):
         print('::add-mask::' + secret.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'), flush=True)
-    try:
-        state_path = ROOT / '.local-state.json'
-        state = json.loads(state_path.read_text()) if state_path.exists() else {}
-        if not isinstance(state, dict):
+    daily = 'CHECKIN_PHASE' in os.environ
+    if daily:
+        state = {'phase': os.environ['CHECKIN_PHASE']}
+    else:
+        try:
+            state_path = ROOT / '.local-state.json'
+            state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
+            if not isinstance(state, dict):
+                state = {}
+        except (OSError, ValueError):
             state = {}
-    except (OSError, ValueError):
-        state = {}
     repository = os.environ.get('GITHUB_REPOSITORY', '')
     run_id = os.environ.get('GITHUB_RUN_ID', '')
     run_url = f'https://github.com/{repository}/actions/runs/{run_id}'
@@ -77,6 +83,8 @@ def main():
             refused = smtp.send_message(message)
             if refused:
                 raise smtplib.SMTPRecipientsRefused(refused)
+            if daily:
+                (ROOT / '.mail-sent').write_text('accepted\n', encoding='ascii')
         print('邮件已被 QQ SMTP 服务器接受，请检查收件箱。')
         summary = os.environ.get('GITHUB_STEP_SUMMARY')
         if summary:

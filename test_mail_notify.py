@@ -2,12 +2,47 @@ from contextlib import redirect_stdout
 from io import StringIO
 import os
 import smtplib
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch, Mock
 import mail_notify as mail
 
 
 class MailTests(unittest.TestCase):
+    def test_daily_email_uses_only_the_result_and_marks_acceptance(self):
+        for phase, expected in [('submitted','打卡成功'), ('already_checked','今日已打卡'),
+                                ('failed','自动打卡失败'), ('submitted_unconfirmed','尚未确认'),
+                                ('','未能确认'), ('unexpected-private-text','未能确认')]:
+            status = 'success' if phase in {'submitted','already_checked'} else 'failure'
+            env = dict(SMTP_USERNAME='owner@example.com', SMTP_PASSWORD='dummy', CHECKIN_PHASE=phase,
+                       CHECKIN_EXECUTION_MODE='checkin', GITHUB_EVENT_NAME='workflow_dispatch',
+                       CHECKIN_JOB_STATUS=status, MAIL_TO='')
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(mail,'ROOT',Path(folder)), patch.dict(os.environ,env), \
+                    patch.object(mail.smtplib,'SMTP_SSL') as factory, redirect_stdout(StringIO()):
+                smtp = factory.return_value.__enter__.return_value
+                smtp.send_message.return_value = {}
+                self.assertEqual(mail.main(),0)
+                smtp.send_message.assert_called_once()
+                sent = smtp.send_message.call_args.args[0]
+                self.assertEqual(sent['To'],'owner@example.com')
+                self.assertIn(expected,sent['Subject'])
+                self.assertNotIn('邮件测试',sent['Subject'])
+                self.assertNotIn('unexpected-private-text',sent.get_content())
+                self.assertEqual((Path(folder)/'.mail-sent').read_text(encoding='ascii'),'accepted\n')
+
+    def test_rejection_does_not_create_a_sent_marker(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(mail,'ROOT',Path(folder)), \
+                patch.dict(os.environ,SMTP_USERNAME='owner@example.com',SMTP_PASSWORD='dummy',
+                           CHECKIN_PHASE='failed',CHECKIN_EXECUTION_MODE='checkin'), \
+                patch.object(mail.smtplib,'SMTP_SSL') as factory, redirect_stdout(StringIO()):
+            smtp = factory.return_value.__enter__.return_value
+            smtp.send_message.return_value = {'owner@example.com': (550,b'no')}
+            self.assertEqual(mail.main(),1)
+            smtp.send_message.assert_called_once()
+            self.assertFalse((Path(folder)/'.mail-sent').exists())
+
     def test_success_and_unconfirmed_are_distinct(self):
         for phase, text in [('submitted', '打卡成功'), ('submitted_unconfirmed', '尚未确认'),
                             ('window_closed', '未打卡'), ('out_of_range', '未打卡')]:

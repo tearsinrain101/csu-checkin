@@ -27,6 +27,8 @@ jobs:
     if: github.repository == 'tearsinrain101/csu-checkin' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      phase: ${{ steps.result.outputs.phase || steps.guard.outputs.phase }}
     steps:
       - name: Measure start time
         if: inputs.mode == 'dot'
@@ -119,6 +121,43 @@ jobs:
         with:
           path: .daily-state
           key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}-checkpoint
-      - name: 邮件通知已暂停
-        if: ${{ false }}
-        run: echo '邮件通知已暂停'
+
+  notify:
+    name: 当日结果邮件
+    needs: checkin
+    if: always() && inputs.mode == 'dot' && github.repository == 'tearsinrain101/csu-checkin' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 北京日期
+        id: day
+        run: echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+      - name: 检查今天是否已发信
+        id: sent
+        uses: actions/cache/restore@v5
+        with:
+          path: .mail-sent
+          key: csu-mail-v1-${{ steps.day.outputs.date }}
+          lookup-only: true
+      - uses: actions/checkout@v7
+        if: steps.sent.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: mail_notify.py
+          sparse-checkout-cone-mode: false
+      - name: 发送一封 QQ 邮件
+        id: mail
+        if: steps.sent.outputs.cache-hit != 'true'
+        env:
+          SMTP_USERNAME: ${{ secrets.MAIL_SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.MAIL_SMTP_PASSWORD }}
+          CHECKIN_JOB_STATUS: ${{ needs.checkin.result }}
+          CHECKIN_PHASE: ${{ needs.checkin.outputs.phase }}
+          CHECKIN_EXECUTION_MODE: checkin
+        run: python3 mail_notify.py
+      - name: 保存今日发信标记
+        if: always() && steps.sent.outputs.cache-hit != 'true' && hashFiles('.mail-sent') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: .mail-sent
+          key: csu-mail-v1-${{ steps.day.outputs.date }}

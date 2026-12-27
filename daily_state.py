@@ -57,8 +57,7 @@ def capture(root, day):
     if not valid(state, day):
         state = {'date': day, 'phase': 'failed'}
         write(root / '.local-state.json', state)
-    notified = (valid(previous, day) and previous['phase'] == state['phase']
-                and previous.get('notified') is True)
+    notified = valid(previous, day) and previous.get('notified') is True
     record = {'date': day, 'phase': state['phase'], 'notified': notified}
     write(root / '.daily-state/result.json', record)
     return {'notify': not notified}
@@ -102,6 +101,10 @@ def main():
         result = {}
     else:
         raise ValueError('未知状态操作')
+    if action in ('before', 'capture'):
+        state = read(ROOT / '.local-state.json')
+        if valid(state, day):
+            result['phase'] = state['phase']
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
             for key, value in result.items():

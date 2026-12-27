@@ -1,6 +1,6 @@
 # CSU 平安打卡
 
-基于 [IAMNAVY/fuck-csu-checkin](https://github.com/IAMNAVY/fuck-csu-checkin) 的 Python 3.12 项目。云端日程负责发起 GitHub Actions 工作流，个人电脑无需开机。当前邮件通知已关闭。
+基于 [IAMNAVY/fuck-csu-checkin](https://github.com/IAMNAVY/fuck-csu-checkin) 的 Python 3.12 项目。云端日程负责发起 GitHub Actions 工作流，个人电脑无需开机。正式运行结束后通过 QQ 邮箱发送当天结果。
 
 ## 运行与暂停
 
@@ -13,7 +13,7 @@
 
 ## 学校认证与实际位置
 
-在仓库 Settings → Secrets and variables → Actions 中配置仓库 Secret `CHECKIN_AUTH_JSON`。不用配置发信账户。
+在仓库 Settings → Secrets and variables → Actions 中配置仓库 Secret `CHECKIN_AUTH_JSON`。
 
 将下面 JSON 修改后，整体粘贴到 `CHECKIN_AUTH_JSON` 的值中。示例账号、密码和坐标均为占位内容；`110.0, 30.0` 是虚构坐标，必须替换为自己的实际位置。
 
@@ -42,6 +42,14 @@
 已有本机认证文件时，对应关系为：`.local-credentials.json` → `credentials`，`.cas-session.json` → `cookies`，`checkin_config.json` → `business`；实际位置填入 `settings`。这些文件包含敏感信息，只能存入自己的 Secret，不应上传仓库。
 
 Cookie 使用对象数组，每项保留 `name`、`value`、`domain`、`path`。只加载 `ca.csu.edu.cn` 和 `zhxg.csu.edu.cn` 的记录；同名 Cookie 也要保留各自域名和路径，不能合并。认证摘要或显示“已配置”的核对报告不能替代这些真实配置。
+
+## 每日邮件
+
+仓库 Secrets 中的 `MAIL_SMTP_USERNAME` 是收发邮件的 QQ 邮箱地址，`MAIL_SMTP_PASSWORD` 是该邮箱的 SMTP 授权码。邮件任务仅使用这两项配置，通过 QQ SMTP 加密连接发给本人。
+
+正式打卡任务结束后，无论成功、失败或结果待确认，都尝试发送一封结果邮件。按北京时间日期记录服务器接受标记，当天结果变化也不追加通知。只查询、独立计时和重跑不发信。邮件失败不会重新提交打卡。
+
+若云端日程没有触发工作流、邮件任务无法执行或 SMTP 不可用，可能没有邮件。缓存被清除时可能失去当日去重记录。请以学校页面记录为准。
 
 ## 本地检查
 

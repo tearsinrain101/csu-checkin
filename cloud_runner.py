@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import local_runner as runner
+from dot_window import validate
 
 AUTH_FILES = ('.local-credentials.json', '.cas-session.json', 'checkin_config.json', '.env')
 
@@ -40,6 +41,12 @@ def prepare(raw):
 
 def main():
     os.umask(0o077)
+    if '--scheduled' in sys.argv:
+        try:
+            validate(os.environ, runner.now())
+        except ValueError as error:
+            print(str(error))
+            return 1
     raw = os.environ.pop('CHECKIN_AUTH_JSON', '')
     if not raw:
         print('缺少 Actions Secret CHECKIN_AUTH_JSON。')
@@ -63,7 +70,7 @@ def main():
         summary = os.environ.get('GITHUB_STEP_SUMMARY')
         if summary:
             state = runner.read_json(runner.STATE)
-            safe = {key: state[key] for key in ('date', 'planned_at', 'phase', 'finished_at', 'message') if key in state}
+            safe = {key: state[key] for key in ('date', 'planned_at', 'phase', 'finished_at') if key in state}
             with open(summary, 'a', encoding='utf-8') as file:
                 file.write('## 平安打卡执行状态\n\n')
                 if safe:

@@ -124,26 +124,26 @@ class LocalRunnerTests(unittest.TestCase):
         current = datetime(2026, 10, 23, 20, 24, tzinfo=runner.ZONE)
         status, run = self.run_scheduled_at(current)
         self.assertEqual(status, 0)
-        run.assert_called_once_with(submit=True)
+        run.assert_called_once_with(submit=True, scheduled_day='2026-10-23')
 
     def test_old_window_closed_state_is_recoverable(self):
         current = datetime(2026, 10, 23, 21, 0, tzinfo=runner.ZONE)
         status, run = self.run_scheduled_at(current, {'date': '2026-10-23', 'phase': 'window_closed'})
         self.assertEqual(status, 0)
-        run.assert_called_once_with(submit=True)
+        run.assert_called_once_with(submit=True, scheduled_day='2026-10-23')
 
     def test_late_wakeup_executes_existing_plan(self):
         current = datetime(2026, 10, 23, 21, 0, tzinfo=runner.ZONE)
         previous = {'date': '2026-10-23', 'planned_at': '2026-10-23T20:20:00+08:00', 'phase': 'waiting'}
         status, run = self.run_scheduled_at(current, previous)
         self.assertEqual(status, 0)
-        run.assert_called_once_with(submit=True)
+        run.assert_called_once_with(submit=True, scheduled_day='2026-10-23')
 
     def test_delayed_job_respects_school_closed_result(self):
         current = datetime(2026, 10, 23, 23, 45, tzinfo=runner.ZONE)
         status, run = self.run_scheduled_at(current, result={'phase': 'outside_period'})
         self.assertEqual(status, 1)
-        run.assert_called_once_with(submit=True)
+        run.assert_called_once_with(submit=True, scheduled_day='2026-10-23')
 
     def test_waiting_across_midnight_never_submits(self):
         from contextlib import nullcontext

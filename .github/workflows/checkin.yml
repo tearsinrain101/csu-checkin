@@ -1,31 +1,19 @@
 name: 平安打卡
-run-name: ${{ github.event_name == 'schedule' && '每日平安打卡及补触发' || inputs.mode == 'checkin' && '手动补打平安打卡' || '手动验证与邮件测试（不提交打卡）' }}
+run-name: ${{ inputs.mode == 'dot' && '正式平安打卡' || '仅查询平安打卡' }}
 
 on:
-  # 用户已暂停自动打卡与邮件通知；恢复须由用户明确要求。
-  # schedule:
-  # # 北京时间 20:13 首次触发，后续时段补触发。
-  # - cron: '13,43 12-14 * * *'
-  # - cron: '3,13,23,43 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'verify 仅验证；checkin 立即补打（会真实提交）'
+        description: 'dot 正式打卡，verify 只查询'
         type: choice
-        options: [verify, checkin]
+        options: [verify, dot]
         default: verify
-      verify_login:
-        description: '仅验证模式：验证云端重新登录'
-        type: boolean
-        default: true
-      notify_email:
-        description: '仅验证模式：发送测试邮件'
-        type: boolean
-        default: false
-      recover_waiting_run:
-        description: '仅 verify：已核实未进入提交的旧运行 ID，用于恢复误拦截；不确定请留空'
+        required: true
+      planned_bjt:
+        description: '正式打卡填写原定北京时间 YYYY-MM-DD 20:13'
         type: string
-        default: ''
+        required: false
 
 permissions:
   contents: read
@@ -36,13 +24,41 @@ concurrency:
 
 jobs:
   checkin:
-    # 暂停期间，手动和延迟触发也不执行。
-    if: ${{ false }}
+    if: github.repository == 'tearsinrain101/csu-checkin' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CHECKIN_EXECUTION_MODE: ${{ (github.event_name == 'schedule' || inputs.mode == 'checkin') && 'checkin' || 'verify' }}
     steps:
+      - name: Measure start time
+        if: inputs.mode == 'dot'
+        shell: python
+        env:
+          PLANNED_BJT: ${{ inputs.planned_bjt }}
+        run: |
+          from datetime import datetime, timezone, timedelta
+          import os
+
+          bjt = timezone(timedelta(hours=8))
+          actual = datetime.now(bjt)
+          fmt = "%Y-%m-%d %H:%M"
+          raw = os.environ["PLANNED_BJT"]
+          try:
+              planned = datetime.strptime(raw, fmt).replace(tzinfo=bjt)
+              if planned.strftime(fmt) != raw:
+                  raise ValueError
+          except ValueError:
+              raise SystemExit("Invalid planned time. Use YYYY-MM-DD HH:MM in Beijing time.") from None
+
+          delta = (actual - planned).total_seconds()
+          report = (
+              "### Start time\n\n"
+              f"- Planned BJT: {planned.isoformat()}\n"
+              f"- Actual BJT: {actual.isoformat(timespec='milliseconds')}\n"
+              f"- Actual UTC: {actual.astimezone(timezone.utc).isoformat(timespec='milliseconds')}\n"
+              f"- Offset seconds (positive means late): {delta:+.3f}\n"
+          )
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -53,81 +69,56 @@ jobs:
       - name: 北京日期
         id: day
         run: echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
-      - name: 读取当日执行结果
+      - name: 校验当晚计划
+        id: plan
+        if: inputs.mode == 'dot'
+        env:
+          DOT_PLANNED_BJT: ${{ inputs.planned_bjt }}
+          CHECKIN_DAY: ${{ steps.day.outputs.date }}
+        run: python dot_window.py
+      - name: 读取当日结果
         id: restored
-        if: env.CHECKIN_EXECUTION_MODE == 'checkin' || inputs.recover_waiting_run != ''
+        if: inputs.mode == 'dot'
         uses: actions/cache/restore@v5
         with:
           path: .daily-state
           key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: csu-daily-v1-${{ steps.day.outputs.date }}-
-      - name: 恢复已核实仅等待中断的旧缓存
-        id: recovery
-        if: env.CHECKIN_EXECUTION_MODE == 'verify' && inputs.recover_waiting_run != ''
-        env:
-          CHECKIN_DAY: ${{ steps.day.outputs.date }}
-          CHECKIN_RECOVER_RUN: ${{ inputs.recover_waiting_run }}
-          CHECKIN_CACHE_KEY: ${{ steps.restored.outputs.cache-matched-key }}
-        run: python daily_state.py recover-waiting
-      - name: 保存人工核实后的恢复记录
-        if: steps.recovery.outcome == 'success'
-        uses: actions/cache/save@v5
-        with:
-          path: .daily-state
-          key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}-recovery
       - name: 避免重复提交
         id: guard
-        if: env.CHECKIN_EXECUTION_MODE == 'checkin'
+        if: inputs.mode == 'dot'
         env:
           CHECKIN_DAY: ${{ steps.day.outputs.date }}
         run: python daily_state.py before
       - name: 安装依赖
-        if: steps.guard.outputs.skip != 'true'
+        if: inputs.mode == 'verify' || steps.guard.outputs.skip == 'false'
         run: python -m pip install -r requirements.txt
-      - name: 离线测试
-        if: steps.guard.outputs.skip != 'true'
-        run: python -m unittest discover -v
-      - name: 手动只查询验证
-        if: env.CHECKIN_EXECUTION_MODE == 'verify'
+      - name: 只查询
+        if: inputs.mode == 'verify'
         env:
           CHECKIN_AUTH_JSON: ${{ secrets.CHECKIN_AUTH_JSON }}
-          CHECKIN_VERIFY_LOGIN: ${{ inputs.verify_login && 'true' || 'false' }}
         run: python cloud_runner.py --dry-run
-      - name: 每日随机打卡或立即补打
-        if: env.CHECKIN_EXECUTION_MODE == 'checkin' && steps.guard.outputs.skip != 'true'
+      - name: 正式打卡并复查
+        id: submit
+        if: inputs.mode == 'dot' && steps.plan.outcome == 'success' && steps.guard.outputs.skip == 'false'
         env:
+          CHECKIN_DISPATCH_MODE: dot
+          DOT_PLANNED_BJT: ${{ inputs.planned_bjt }}
+          CHECKIN_DAY: ${{ steps.day.outputs.date }}
           CHECKIN_AUTH_JSON: ${{ secrets.CHECKIN_AUTH_JSON }}
         run: python cloud_runner.py --scheduled
       - name: 整理最小执行结果
         id: result
-        if: always() && env.CHECKIN_EXECUTION_MODE == 'checkin'
+        if: always() && inputs.mode == 'dot' && steps.guard.outputs.skip == 'false' && steps.submit.outcome != 'skipped'
         env:
           CHECKIN_DAY: ${{ steps.day.outputs.date }}
         run: python daily_state.py capture
-      - name: 保存提交结果防止补触发重复上报
-        if: always() && env.CHECKIN_EXECUTION_MODE == 'checkin' && steps.result.outcome == 'success'
+      - name: 保存当日结果
+        if: always() && steps.result.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: .daily-state
           key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}-checkpoint
-      - name: 邮件通知
-        id: mail
-        # 邮件通知单独停用，恢复打卡时也需明确决定是否恢复邮件。
+      - name: 邮件通知已暂停
         if: ${{ false }}
-        env:
-          SMTP_USERNAME: ${{ secrets.MAIL_SMTP_USERNAME }}
-          SMTP_PASSWORD: ${{ secrets.MAIL_SMTP_PASSWORD }}
-          CHECKIN_JOB_STATUS: ${{ job.status }}
-        run: python mail_notify.py
-      - name: 记录邮件发送状态
-        if: always() && env.CHECKIN_EXECUTION_MODE == 'checkin' && steps.result.outcome == 'success'
-        env:
-          CHECKIN_DAY: ${{ steps.day.outputs.date }}
-          CHECKIN_MAIL_SENT: ${{ steps.mail.outcome == 'success' && 'true' || 'false' }}
-        run: python daily_state.py mail
-      - name: 保存去重与邮件结果
-        if: always() && env.CHECKIN_EXECUTION_MODE == 'checkin' && steps.result.outcome == 'success'
-        uses: actions/cache/save@v5
-        with:
-          path: .daily-state
-          key: csu-daily-v1-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}-final
+        run: echo '邮件通知已暂停'

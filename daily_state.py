@@ -22,11 +22,14 @@ def read(path):
 
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+    os.replace(temp, path)
 
 
 def valid(record, day):
-    return record.get('date') == day and record.get('phase') in PHASES
+    return (record.get('date') == day and isinstance(record.get('phase'), str)
+            and record['phase'] in PHASES)
 
 
 def before(root, day):
@@ -40,6 +43,10 @@ def before(root, day):
 def capture(root, day):
     previous = read(root / '.daily-state/result.json')
     state = read(root / '.local-state.json')
+    # 恢复缓存之后、写本地状态之前若中断，不能把已有保护覆盖成可重试的失败。
+    if valid(previous, day) and previous['phase'] in TERMINAL:
+        state = {'date': day, 'phase': previous['phase']}
+        write(root / '.local-state.json', state)
     if state.get('date') == day and state.get('phase') in {'waiting', 'planned', 'checking'}:
         # 尚未进入提交请求，可以留给下一次补触发重试。
         state = {'date': day, 'phase': 'failed', 'message': '等待或查询阶段中断，尚未进入提交，可由后续任务重试。'}
@@ -83,7 +90,7 @@ def main():
     if action == 'before':
         result = before(ROOT, day)
         if result['skip']:
-            print('已有今日完成记录或待人工确认记录，本轮不再提交。')
+            print('已有完成或待确认记录，停止重复提交。')
     elif action == 'capture':
         result = capture(ROOT, day)
     elif action == 'mail':

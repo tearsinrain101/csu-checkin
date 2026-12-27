@@ -5,7 +5,6 @@ from datetime import datetime, time as daytime, timedelta
 import fcntl
 import json
 import os
-import re
 from pathlib import Path
 import secrets
 import time
@@ -17,6 +16,7 @@ from api import CheckinClient
 from auth import LoginError, _token_expired, cas_login
 from config import load_config
 from coordinates import to_gcj02
+from dot_window import validate
 
 ROOT = Path(__file__).resolve().parent
 ZONE = ZoneInfo('Asia/Shanghai')
@@ -24,7 +24,9 @@ STATE = ROOT / '.local-state.json'
 CREDENTIALS = ROOT / '.local-credentials.json'
 COOKIES = ROOT / '.cas-session.json'
 SUCCESS = {'submitted', 'already_checked'}
-NO_RESUBMIT = SUCCESS | {'submitted_unconfirmed'}
+NO_RESUBMIT = SUCCESS | {'submitted_unconfirmed', 'submitting'}
+# 依照 12 月 4 日的校方时段保守设限，恢复前需重新核对。
+SCHEDULED_CUTOFF = daytime(23, 30)
 
 
 def now():
@@ -112,28 +114,63 @@ def get_auth(force=False):
 
 def error_message(exc):
     if isinstance(exc, requests.RequestException):
-        return type(exc).__name__ + '：网络请求失败，请检查学校服务和网络。'
-    return type(exc).__name__ + '：' + re.sub(r'https?://\S+', '[请求地址已隐藏]', str(exc))
+        return '网络请求失败，请检查学校服务和网络。'
+    if isinstance(exc, LoginError):
+        return '身份验证失败，请人工核查。'
+    return '执行异常，已停止。请人工核查当日状态。'
 
 
-def run_once(submit=False):
+def dot_closed(current):
+    if 'DOT_PLANNED_BJT' not in os.environ and os.environ.get('CHECKIN_DISPATCH_MODE') != 'dot':
+        return False
+    try:
+        return current < validate(os.environ, current)
+    except ValueError:
+        return True
+
+
+def scheduled_limit(day):
+    if day is None:
+        return None
+    current = now()
+    if dot_closed(current):
+        return {'phase': 'window_closed', 'message': '云端计划复核未通过，已停止。'}
+    if current.date().isoformat() != day:
+        return {'phase': 'window_closed', 'message': '查询期间已跨日，停止本次任务。'}
+    if current.time() >= SCHEDULED_CUTOFF:
+        return {'phase': 'outside_period', 'message': '已到本地定时提交截止时间，仅查询，不提交。'}
+    return None
+
+
+def run_once(submit=False, *, scheduled_day=None):
     load_environment()
     dklb = os.environ.get('CHECKIN_DKLB') or 'PA'
     lng, lat = float(os.environ['CHECKIN_LNG']), float(os.environ['CHECKIN_LAT'])
     if not (-180 <= lng <= 180 and -90 <= lat <= 90):
         raise ValueError('经纬度超出合法范围')
     lng, lat = to_gcj02(lng, lat, os.environ.get('CHECKIN_COORD', 'gcj02'))
+    if submit and dot_closed(now()):
+        return {'phase': 'window_closed', 'message': '登录前计划复核未通过，已停止。'}
     client = CheckinClient(*get_auth())
     info = client.query_dkbc(dklb)
     if str(info.get('code')) in {'401', '403', '331'}:
+        if submit and dot_closed(now()):
+            return {'phase': 'window_closed', 'message': '重新登录前计划复核未通过，已停止。'}
         client = CheckinClient(*get_auth(force=True))
         info = client.query_dkbc(dklb)
     if str(info.get('code')) != '200' or not isinstance(info.get('data'), dict):
         raise RuntimeError(f'班次查询失败，接口状态 {info.get("code")}')
     data = info['data']
-    log(f'学校打卡时段：{data.get("dksjfw")}；可打：{data.get("kdk")}；已打：{data.get("sfydk")}')
+    log('已取得班次查询结果。')
+    limit = scheduled_limit(scheduled_day)
+    if limit and limit['phase'] == 'window_closed':
+        return limit
     if true(data.get('sfydk')):
         return {'phase': 'already_checked', 'message': '学校显示已打卡，跳过重复提交。'}
+    if limit:
+        return limit
+    if str(data.get('sfydk')).lower() not in {'0', 'false'}:
+        raise RuntimeError('学校未明确返回未打卡状态，停止提交。')
     if not true(data.get('kdk')):
         return {'phase': 'outside_period', 'message': '学校当前不允许打卡，未提交。'}
     if not data.get('dkbc'):
@@ -152,17 +189,26 @@ def run_once(submit=False):
     if not submit:
         return {'phase': 'dry_run', 'message': '查询及所需校验通过；检查模式未提交。'}
     # 必须在请求发出前落盘；只有到达此处，中断后才存在重复上报风险。
-    write_json(STATE, {'date': now().date().isoformat(), 'phase': 'submitting'})
+    limit = scheduled_limit(scheduled_day)
+    if limit:
+        return limit
+    write_json(STATE, {'date': scheduled_day or now().date().isoformat(), 'phase': 'submitting'})
+    if scheduled_day and dot_closed(now()):
+        return {'phase': 'window_closed', 'message': '提交前计划复核未通过，未发出请求。'}
     try:
         result = client.submit(lng, lat, data['dkbc'], dkdz=os.environ.get('CHECKIN_DKDZ', ''))
     except (requests.RequestException, ValueError):
         return {'phase': 'submitted_unconfirmed', 'message': '提交请求异常，结果无法确认；请人工检查，不自动重复提交。'}
-    if str(result.get('code')) != '200':
-        raise RuntimeError(f'打卡接口未返回成功，状态 {result.get("code")}；不自动重复提交。')
+    if not isinstance(result, dict) or str(result.get('code')) != '200':
+        return {'phase': 'submitted_unconfirmed', 'message': '提交未获明确成功回复，请人工确认，不自动重复提交。'}
     # 提交只执行一次；后续请求仅用于确认学校确实记录为已打卡。
     for attempt in range(3):
         try:
             confirmation = client.query_dkbc(dklb)
+            if scheduled_day and now().date().isoformat() != scheduled_day:
+                break
+            if not isinstance(confirmation, dict):
+                continue
             details = confirmation.get('data')
             if str(confirmation.get('code')) == '200' and isinstance(details, dict) and true(details.get('sfydk')):
                 return {'phase': 'submitted', 'message': '学校接口返回成功，复查确认今日已打卡。'}
@@ -186,16 +232,23 @@ def exclusive():
 def scheduled():
     with exclusive():
         current = now()
+        if 'DOT_PLANNED_BJT' in os.environ or os.environ.get('CHECKIN_DISPATCH_MODE') == 'dot':
+            try:
+                validate(os.environ, current)
+            except ValueError as error:
+                log(str(error))
+                return 1
+        previous = read_json(STATE)
+        if previous.get('date') == current.date().isoformat() and previous.get('phase') in NO_RESUBMIT:
+            log('今日已有提交记录或结果待确认，不再重复提交。')
+            return 0 if previous['phase'] in SUCCESS else 1
         if os.environ.get('GITHUB_EVENT_NAME') == 'schedule' and current < window(current)[0]:
             write_json(STATE, {'date': current.date().isoformat(), 'phase': 'window_closed',
                               'message': '定时任务在当晚计划时段之前到达，可能已延迟跨日；不等待到下一晚，也未提交。'})
             log('定时任务到达时间不在当晚执行时段，停止等待，未提交。')
             return 1
-        state = make_plan(current, read_json(STATE))
+        state = make_plan(current, previous)
         write_json(STATE, state)
-        if state.get('phase') in NO_RESUBMIT:
-            log('今日已有提交记录，不再重复提交。')
-            return 0 if state['phase'] in SUCCESS else 1
         target = datetime.fromisoformat(state['planned_at'])
         state['phase'] = 'waiting'
         write_json(STATE, state)
@@ -208,9 +261,11 @@ def scheduled():
             state['phase'] = 'checking'
             write_json(STATE, state)
             try:
-                state.update(run_once(submit=True))
+                state.update(run_once(submit=True, scheduled_day=state['date']))
             except (LoginError, requests.RequestException, ValueError, KeyError, RuntimeError) as exc:
-                state.update(phase='failed', message=error_message(exc))
+                in_flight = read_json(STATE).get('phase') == 'submitting'
+                state.update(phase='submitted_unconfirmed' if in_flight else 'failed',
+                             message=error_message(exc))
         state['finished_at'] = now().isoformat()
         write_json(STATE, state)
         log(state.get('message', state['phase']))
@@ -243,8 +298,8 @@ def main():
             with exclusive():
                 previous = read_json(STATE)
                 if previous.get('date') == now().date().isoformat() and previous.get('phase') in NO_RESUBMIT:
-                    log('本地记录显示今日已经完成，不重复提交。')
-                    return 0
+                    log('本地记录显示今日已经完成或待确认，不重复提交。')
+                    return 0 if previous['phase'] in SUCCESS else 1
                 result = run_once(submit=True)
                 write_json(STATE, dict(previous if previous.get('date') == now().date().isoformat() else {},
                                        date=now().date().isoformat(), finished_at=now().isoformat(), **result))

@@ -26,7 +26,7 @@ def validate(env, current):
     if (env.get('DOT_PLANNED_BJT') != target.strftime('%Y-%m-%d %H:%M')
             or env.get('CHECKIN_DAY') != target.date().isoformat()):
         raise ValueError('计划时间缺失、格式错误或与当天不符。')
-    if not target - timedelta(minutes=10) <= local < target + timedelta(minutes=30):
+    if not target - timedelta(minutes=10) <= local < target + timedelta(minutes=150):
         raise ValueError('超出单次唤醒接收时段，停止自动执行。')
     return target
 

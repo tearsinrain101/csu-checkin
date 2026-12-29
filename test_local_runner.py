@@ -59,7 +59,7 @@ class LocalRunnerTests(unittest.TestCase):
                 result, client = self.invoke(submit=True, can=False, lx=lx)
                 self.assertEqual(result['phase'], 'submitted')
                 client.check_range.assert_not_called()
-                client.submit.assert_called_once_with(110.0, 30.0, 'test-shift', dkdz='')
+                client.submit.assert_called_once_with(110.0, 30.0, 'test-shift', dkdz='', dk_nonce=None)
 
     def test_regular_pa_dry_run_never_submits(self):
         result, client = self.invoke(lx=3, can=False)
@@ -94,7 +94,60 @@ class LocalRunnerTests(unittest.TestCase):
     def test_success_submits_once_at_supplied_location(self):
         result, client = self.invoke(submit=True)
         self.assertEqual(result['phase'], 'submitted')
-        client.submit.assert_called_once_with(110.0, 30.0, 'test-shift', dkdz='')
+        client.submit.assert_called_once_with(110.0, 30.0, 'test-shift', dkdz='', dk_nonce=None)
+
+    def test_current_shift_ticket_is_forwarded_once_and_not_logged(self):
+        # 在请求编码前检查字段，模拟两次独立运行，确保不会复用旧凭据。
+        for shift, ticket in [('first', 'demo-A'), ('second', 'demo-B'), ('legacy', None)]:
+            data = dict(dkbc=shift, kdk=True, sfydk=0, lx=3)
+            if ticket:
+                data['dkNonce'] = ticket
+            replies = [{'code':200, 'data':data}, {'code':200},
+                       {'code':200,'data':{'sfydk':1, 'dkNonce':'unused'}}]
+            with self.subTest(shift=shift), patch.dict(os.environ, {
+                    'CHECKIN_LNG':'110', 'CHECKIN_LAT':'30', 'CHECKIN_COORD':'gcj02',
+                    'CHECKIN_DKLB':'PA', 'CHECKIN_DKDZ':''}), \
+                    patch.object(runner,'load_environment'), patch.object(runner,'write_json') as write, \
+                    patch.object(runner,'log') as log, patch.object(runner,'get_auth',return_value=('test','test')), \
+                    patch.object(runner.CheckinClient,'_post_des',autospec=True,side_effect=replies) as post:
+                result = runner.run_once(submit=True)
+                self.assertEqual(result['phase'],'submitted')
+                query, send, confirm = post.call_args_list
+                self.assertIs(send.args[0],query.args[0])
+                self.assertIs(confirm.args[0],query.args[0])
+                self.assertTrue(send.args[1].endswith('/xspadk'))
+                self.assertEqual(query.args[1],confirm.args[1])
+                expected = dict(jd=110.0, wd=30.0, dkdz='', dkbc=shift)
+                if ticket:
+                    expected['dkNonce'] = ticket
+                    self.assertNotIn(ticket,str((write.call_args_list,log.call_args_list,result)))
+                self.assertEqual(send.args[2],expected)
+
+    def test_331_on_query_never_forces_login_or_submission(self):
+        client = Mock()
+        client.query_dkbc.return_value = dict(code=331, message='请刷新页面后重新打卡 PRIVATE')
+        with patch.dict(os.environ, CHECKIN_LNG='110', CHECKIN_LAT='30'), \
+                patch.object(runner,'load_environment'), patch.object(runner,'log') as log, \
+                patch.object(runner,'get_auth',return_value=('test','test')) as auth, \
+                patch.object(runner,'CheckinClient',return_value=client):
+            with self.assertRaises(RuntimeError):
+                runner.run_once(submit=True)
+            auth.assert_called_once_with()
+            client.query_dkbc.assert_called_once()
+            client.submit.assert_not_called()
+            self.assertIn('刷新页面',str(log.call_args_list))
+            self.assertNotIn('PRIVATE',str(log.call_args_list))
+
+    def test_331_on_submit_only_rechecks_and_redacts_message(self):
+        for message, label in [('请在微信小程序中打卡','小程序'),('请刷新页面后重新打卡','刷新页面')]:
+            reply = {'code':331,'message':message+' PRIVATE'}
+            with self.subTest(label=label), patch.object(runner,'log') as log:
+                result, client = self.invoke(submit=True,lx=3,submit_error=[reply],confirmed=False)
+                self.assertEqual(result['phase'],'submitted_unconfirmed')
+                client.submit.assert_called_once()
+                self.assertEqual(client.query_dkbc.call_count,4)
+                self.assertIn(label,str(log.call_args_list))
+                self.assertNotIn('PRIVATE',str((log.call_args_list,result)))
 
     def test_unconfirmed_submission_never_reposts(self):
         result, client = self.invoke(submit=True, confirmed=False)

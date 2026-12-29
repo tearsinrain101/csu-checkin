@@ -142,10 +142,10 @@ def scheduled_limit(day):
     return None
 
 
-def submit_summary(http, result, issue=None):
+def submit_summary(http, result, issue=None, *, action='提交'):
     """公开日志只使用短数字状态码和固定分类，不回显服务器原文。"""
     status = http if type(http) is int and 100 <= http <= 599 else '未知'
-    prefix = f'提交 HTTP={status}，'
+    prefix = f'{action} HTTP={status}，'
     if issue:
         return prefix + issue
     if not isinstance(result, dict):
@@ -156,7 +156,11 @@ def submit_summary(http, result, issue=None):
             and numeric.count('-') <= 1 and len(numeric) <= 6):
         numeric = '缺失' if code is None else '非标准'
     text = ' '.join(result[k] for k in ('message', 'msg', 'errorMsg') if isinstance(result.get(k), str))
-    categories = [('已打卡', '已打卡提示'), ('重复', '重复提示'), ('登录', '登录相关'),
+    categories = [('请刷新页面后重新打卡', '校方要求刷新页面后重新打卡'),
+                  ('请在微信小程序中打卡', '校方要求使用微信小程序'),
+                  ('企业微信', '企业微信相关'), ('小程序', '小程序相关'),
+                  ('凭证', '凭证相关'), ('票据', '票据相关'), ('过期', '有效期相关'),
+                  ('已打卡', '已打卡提示'), ('重复', '重复提示'), ('登录', '登录相关'),
                   ('权限', '权限相关'), ('时段', '时段相关'), ('班次', '班次相关'),
                   ('位置', '位置相关'), ('地址', '地址相关'), ('范围', '范围相关'),
                   ('定位', '定位相关'), ('参数', '参数相关')]
@@ -175,13 +179,15 @@ def run_once(submit=False, *, scheduled_day=None):
         return {'phase': 'window_closed', 'message': '登录前计划复核未通过，已停止。'}
     client = CheckinClient(*get_auth())
     info = client.query_dkbc(dklb)
-    if str(info.get('code')) in {'401', '403', '331'}:
+    # 学校页面对 331 展示业务提示，不能据此认定登录过期。
+    if isinstance(info, dict) and str(info.get('code')) in {'401', '403'}:
         if submit and dot_closed(now()):
             return {'phase': 'window_closed', 'message': '重新登录前计划复核未通过，已停止。'}
         client = CheckinClient(*get_auth(force=True))
         info = client.query_dkbc(dklb)
-    if str(info.get('code')) != '200' or not isinstance(info.get('data'), dict):
-        raise RuntimeError(f'班次查询失败，接口状态 {info.get("code")}')
+    if not isinstance(info, dict) or str(info.get('code')) != '200' or not isinstance(info.get('data'), dict):
+        log(submit_summary(getattr(client, 'last_http_status', None), info, action='班次查询'))
+        raise RuntimeError('班次查询失败，未提交。')
     data = info['data']
     log('已取得班次查询结果。')
     limit = scheduled_limit(scheduled_day)
@@ -197,6 +203,11 @@ def run_once(submit=False, *, scheduled_day=None):
         return {'phase': 'outside_period', 'message': '学校当前不允许打卡，未提交。'}
     if not data.get('dkbc'):
         raise RuntimeError('学校未返回有效打卡班次，未提交。')
+    # 在随机等待结束后查询，班次和凭据来自同一份响应，使用同一会话。
+    nonce = data.get('dkNonce')
+    if nonce is not None and not isinstance(nonce, str):
+        raise RuntimeError('打卡凭据格式异常，未提交。')
+    log('已取得本次打卡凭据。' if nonce else '班次查询未返回打卡凭据。')
     # 学校 H5 仅对 lx=2 的留校考勤调用范围接口；普通 PA 仍上报实际位置。
     # 未识别类型继续校验，避免把接口字段变化当成无需校验。
     check_scope = dklb != 'PA' or str(data.get('lx')) not in {'0', '1', '3'}
@@ -220,7 +231,8 @@ def run_once(submit=False, *, scheduled_day=None):
         return {'phase': 'window_closed', 'message': '提交前计划复核未通过，未发出请求。'}
     result, issue = None, None
     try:
-        result = client.submit(lng, lat, data['dkbc'], dkdz=os.environ.get('CHECKIN_DKDZ', ''))
+        result = client.submit(lng, lat, data['dkbc'], dkdz=os.environ.get('CHECKIN_DKDZ', ''),
+                               dk_nonce=nonce)
     except requests.Timeout:
         issue = '请求超时'
     except requests.RequestException:

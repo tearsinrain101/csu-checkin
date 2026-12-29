@@ -60,6 +60,9 @@ class CheckinClient:
         """校验坐标是否在打卡范围内。"""
         return self._post_des(QXJ_URL + "/qxj-padkglxx/jcqqwzsjsfndk", {"paramsData": {"jd": lng, "wd": lat, "dklb": dklb}})
 
-    def submit(self, lng, lat, dkbc, dkdz=""):
-        """上报打卡；dkdz 由实际定位点的逆地理编码得到。"""
-        return self._post_des(QXJ_URL + "/qxj-padkglxx/xspadk", {"jd": lng, "wd": lat, "dkbc": dkbc, "dkdz": dkdz})
+    def submit(self, lng, lat, dkbc, dkdz="", *, dk_nonce=None):
+        """只传递本次班次查询返回的打卡凭据，不在客户端生成或持久化。"""
+        payload = {"jd": lng, "wd": lat, "dkbc": dkbc, "dkdz": dkdz}
+        if dk_nonce:
+            payload["dkNonce"] = dk_nonce
+        return self._post_des(QXJ_URL + "/qxj-padkglxx/xspadk", payload)

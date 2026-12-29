@@ -142,6 +142,28 @@ def scheduled_limit(day):
     return None
 
 
+def submit_summary(http, result, issue=None):
+    """公开日志只使用短数字状态码和固定分类，不回显服务器原文。"""
+    status = http if type(http) is int and 100 <= http <= 599 else '未知'
+    prefix = f'提交 HTTP={status}，'
+    if issue:
+        return prefix + issue
+    if not isinstance(result, dict):
+        return prefix + '响应结构异常'
+    code = result.get('code')
+    numeric = str(code) if type(code) in (str, int) else ''
+    if not (numeric.isascii() and numeric.lstrip('-').isdigit()
+            and numeric.count('-') <= 1 and len(numeric) <= 6):
+        numeric = '缺失' if code is None else '非标准'
+    text = ' '.join(result[k] for k in ('message', 'msg', 'errorMsg') if isinstance(result.get(k), str))
+    categories = [('已打卡', '已打卡提示'), ('重复', '重复提示'), ('登录', '登录相关'),
+                  ('权限', '权限相关'), ('时段', '时段相关'), ('班次', '班次相关'),
+                  ('位置', '位置相关'), ('地址', '地址相关'), ('范围', '范围相关'),
+                  ('定位', '定位相关'), ('参数', '参数相关')]
+    hint = next((label for word, label in categories if word in text), '无可分类提示')
+    return prefix + f'业务码={numeric}，{hint}'
+
+
 def run_once(submit=False, *, scheduled_day=None):
     load_environment()
     dklb = os.environ.get('CHECKIN_DKLB') or 'PA'
@@ -192,31 +214,45 @@ def run_once(submit=False, *, scheduled_day=None):
     limit = scheduled_limit(scheduled_day)
     if limit:
         return limit
-    write_json(STATE, {'date': scheduled_day or now().date().isoformat(), 'phase': 'submitting'})
+    day = scheduled_day or now().date().isoformat()
+    write_json(STATE, {'date': day, 'phase': 'submitting'})
     if scheduled_day and dot_closed(now()):
         return {'phase': 'window_closed', 'message': '提交前计划复核未通过，未发出请求。'}
+    result, issue = None, None
     try:
         result = client.submit(lng, lat, data['dkbc'], dkdz=os.environ.get('CHECKIN_DKDZ', ''))
-    except (requests.RequestException, ValueError):
-        return {'phase': 'submitted_unconfirmed', 'message': '提交请求异常，结果无法确认；请人工检查，不自动重复提交。'}
-    if not isinstance(result, dict) or str(result.get('code')) != '200':
-        return {'phase': 'submitted_unconfirmed', 'message': '提交未获明确成功回复，请人工确认，不自动重复提交。'}
+    except requests.Timeout:
+        issue = '请求超时'
+    except requests.RequestException:
+        issue = '网络请求异常'
+    except ValueError:
+        issue = '响应无法解析'
+    accepted = isinstance(result, dict) and str(result.get('code')) == '200'
+    if not accepted:
+        log(submit_summary(getattr(client, 'last_http_status', None), result, issue))
     # 提交只执行一次；后续请求仅用于确认学校确实记录为已打卡。
+    seen_unchecked = False
     for attempt in range(3):
+        if day and now().date().isoformat() != day:
+            break
         try:
             confirmation = client.query_dkbc(dklb)
-            if scheduled_day and now().date().isoformat() != scheduled_day:
+            if day and now().date().isoformat() != day:
                 break
-            if not isinstance(confirmation, dict):
-                continue
-            details = confirmation.get('data')
-            if str(confirmation.get('code')) == '200' and isinstance(details, dict) and true(details.get('sfydk')):
-                return {'phase': 'submitted', 'message': '学校接口返回成功，复查确认今日已打卡。'}
+            if isinstance(confirmation, dict) and str(confirmation.get('code')) == '200':
+                details = confirmation.get('data')
+                if isinstance(details, dict):
+                    if true(details.get('sfydk')):
+                        return {'phase': 'submitted' if accepted else 'already_checked',
+                                'message': '只读复查确认学校已记录今日打卡。'}
+                    if str(details.get('sfydk')).lower() in {'0','false'}:
+                        seen_unchecked = True
         except (requests.RequestException, ValueError):
             pass
         if attempt < 2:
             time.sleep(1)
-    return {'phase': 'submitted_unconfirmed', 'message': '提交接口返回成功，但复查尚未确认已打卡；请人工检查，不自动重复提交。'}
+    reason = '复查时学校仍显示未打卡' if seen_unchecked else '未能取得当日有效复查结果'
+    return {'phase': 'submitted_unconfirmed', 'message': reason + '，请人工核实，不自动重发。'}
 
 
 @contextmanager

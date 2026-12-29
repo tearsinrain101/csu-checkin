@@ -47,7 +47,9 @@ class CheckinClient:
         })
 
     def _post_des(self, url, payload):
+        self.last_http_status = None
         response = self.session.post(url, data=des_encrypt(payload, self.casual), timeout=20)
+        self.last_http_status = response.status_code
         return _decode(response)
 
     def query_dkbc(self, dklb=DKLB_DEFAULT):

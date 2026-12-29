@@ -106,10 +106,32 @@ class LocalRunnerTests(unittest.TestCase):
         self.assertEqual(runner.make_plan(current, previous), previous)
 
     def test_submit_timeout_requires_confirmation_before_retry(self):
-        result, client = self.invoke(submit=True, lx=3, submit_error=runner.requests.Timeout())
+        result, client = self.invoke(submit=True, lx=3, confirmed=False, submit_error=runner.requests.Timeout())
         self.assertEqual(result['phase'], 'submitted_unconfirmed')
         self.assertEqual(client.submit.call_count, 1)
-        self.assertEqual(client.query_dkbc.call_count, 1)
+        self.assertEqual(client.query_dkbc.call_count, 4)
+
+    def test_unclear_reply_is_checked_without_reposting(self):
+        for reply in ({'code': 500}, {}, [], {'code':'bad'}):
+            with self.subTest(reply=reply):
+                result, client = self.invoke(submit=True, submit_error=[reply], confirmed=False)
+                self.assertEqual(result['phase'], 'submitted_unconfirmed')
+                self.assertIn('仍显示未打卡', result['message'])
+                self.assertEqual(client.query_dkbc.call_count, 4)
+                client.submit.assert_called_once()
+
+    def test_unclear_reply_followed_by_school_confirmation(self):
+        result, client = self.invoke(submit=True, submit_error=[{'code': 409}])
+        self.assertEqual(result['phase'], 'already_checked')
+        self.assertEqual(client.query_dkbc.call_count, 2)
+        client.submit.assert_called_once()
+
+    def test_diagnostic_privacy(self):
+        self.assertEqual(runner.submit_summary(200, {'code': 403, 'msg':'位置异常 SECRET'}),
+                         '提交 HTTP=200，业务码=403，位置相关')
+        for code in ('SECRET', '1234567890', 'abc\n::warning::', None):
+            self.assertEqual(runner.submit_summary(403, {'code':code, 'message':'SECRET'}),
+                             '提交 HTTP=403，业务码=' + ('缺失' if code is None else '非标准') + '，无可分类提示')
 
     def run_scheduled_at(self, current, previous=None, result=None):
         from contextlib import nullcontext

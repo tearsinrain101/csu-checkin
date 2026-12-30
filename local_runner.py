@@ -91,25 +91,35 @@ def make_plan(current, previous, choose=secrets.randbelow):
     return {'date': date, 'planned_at': selected.isoformat(), 'phase': 'planned'}
 
 
+def business_cookies(session):
+    """只交接智慧学工自身的 Cookie，保留路径、有效期和安全属性。"""
+    return [c for c in session.cookies
+            if c.domain.lstrip('.') == 'zhxg.csu.edu.cn' and not c.is_expired()]
+
+
 def get_auth(force=False):
     config = load_config()
-    if not force and config.get('token') and config.get('casual') and not _token_expired(config['token']):
-        return config['token'], config['casual']
-    credentials = read_json(CREDENTIALS)
-    if not credentials.get('username') or not credentials.get('password'):
-        raise LoginError('缺少本地登录配置，请重新配置学校认证。')
     session = requests.Session()
     for cookie in read_json(COOKIES, []):
         if cookie.get('domain', '').lstrip('.') in {'ca.csu.edu.cn', 'zhxg.csu.edu.cn'}:
-            session.cookies.set(cookie['name'], cookie['value'], domain=cookie['domain'], path=cookie.get('path', '/'))
+            expires = cookie.get('expires')
+            session.cookies.set(cookie['name'], cookie['value'], domain=cookie['domain'],
+                                path=cookie.get('path', '/'), secure=cookie.get('secure', True),
+                                expires=None if expires == -1 else expires)
+    if not force and config.get('token') and config.get('casual') and not _token_expired(config['token']):
+        return config['token'], config['casual'], business_cookies(session)
+    credentials = read_json(CREDENTIALS)
+    if not credentials.get('username') or not credentials.get('password'):
+        raise LoginError('缺少本地登录配置，请重新配置学校认证。')
     log('登录态已失效，使用本机保存的已验证浏览器记录重新登录。')
     token, casual, _, student = cas_login(credentials['username'], credentials['password'], session=session)
     if student != credentials['username']:
         raise LoginError('登录账号与本地配置不一致，已停止。')
     write_json(ROOT / 'checkin_config.json', {'token': token, 'casual': casual})
-    write_json(COOKIES, [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path}
+    write_json(COOKIES, [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path,
+                          'secure': c.secure, 'expires': c.expires}
                         for c in session.cookies if c.domain.lstrip('.') in {'ca.csu.edu.cn', 'zhxg.csu.edu.cn'}])
-    return token, casual
+    return token, casual, business_cookies(session)
 
 
 def error_message(exc):

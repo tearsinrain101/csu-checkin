@@ -29,10 +29,12 @@ def _decode(resp):
 
 
 class CheckinClient:
-    def __init__(self, token, casual):
+    def __init__(self, token, casual, cookies=()):
         self.token = token
         self.casual = casual
         self.session = requests.Session()
+        for cookie in cookies:
+            self.session.cookies.set_cookie(cookie)
         self.session.verify = True
         self.session.headers.update({
             "Authorization": token,

@@ -205,10 +205,6 @@ def cookie_status(client):
 def run_once(submit=False, *, scheduled_day=None):
     load_environment()
     dklb = os.environ.get('CHECKIN_DKLB') or 'PA'
-    lng, lat = float(os.environ['CHECKIN_LNG']), float(os.environ['CHECKIN_LAT'])
-    if not (-180 <= lng <= 180 and -90 <= lat <= 90):
-        raise ValueError('经纬度超出合法范围')
-    lng, lat = to_gcj02(lng, lat, os.environ.get('CHECKIN_COORD', 'gcj02'))
     if submit and dot_closed(now()):
         return {'phase': 'window_closed', 'message': '登录前计划复核未通过，已停止。'}
     client = CheckinClient(*get_auth())
@@ -243,19 +239,14 @@ def run_once(submit=False, *, scheduled_day=None):
     if nonce is not None and not isinstance(nonce, str):
         raise RuntimeError('打卡凭据格式异常，未提交。')
     log('已取得本次打卡凭据。' if nonce else '班次查询未返回打卡凭据。')
-    # 学校 H5 仅对 lx=2 的留校考勤调用范围接口；普通 PA 仍上报实际位置。
-    # 未识别类型继续校验，避免把接口字段变化当成无需校验。
-    check_scope = dklb != 'PA' or str(data.get('lx')) not in {'0', '1', '3'}
-    if check_scope:
-        checked = client.check_range(lng, lat, dklb)
-        if str(checked.get('code')) != '200' or not isinstance(checked.get('data'), dict):
-            raise RuntimeError('位置校验失败，未提交。')
-        if not true(checked['data'].get('canDk')):
-            return {'phase': 'out_of_range', 'message': '配置坐标未通过学校范围校验，未提交。'}
-    else:
-        log('普通平安打卡使用配置位置，不调用留校范围接口。')
     if not submit:
-        return {'phase': 'dry_run', 'message': '查询及所需校验通过；检查模式未提交。'}
+        return {'phase': 'dry_run', 'message': '已查询班次，未发送位置或提交打卡。'}
+    if dklb != 'PA' or str(data.get('lx')) not in {'0', '1', '3'}:
+        return {'phase': 'unsupported_shift', 'message': '非普通平安打卡或班次类型不明，未发送位置，请使用校方入口。'}
+    lng, lat = float(os.environ['CHECKIN_LNG']), float(os.environ['CHECKIN_LAT'])
+    if not (-180 <= lng <= 180 and -90 <= lat <= 90):
+        raise ValueError('经纬度超出合法范围')
+    lng, lat = to_gcj02(lng, lat, os.environ.get('CHECKIN_COORD', 'gcj02'))
     # 必须在请求发出前落盘；只有到达此处，中断后才存在重复上报风险。
     limit = scheduled_limit(scheduled_day)
     if limit:
@@ -381,8 +372,8 @@ def main():
     mode.add_argument('--scheduled', action='store_true', help='等待今日随机时间，执行一次真实打卡')
     mode.add_argument('--plan', action='store_true', help='仅生成/查看今日随机计划，不访问接口')
     mode.add_argument('--status', action='store_true', help='查看最近运行状态')
-    mode.add_argument('--submit', action='store_true', help='立即尝试真实打卡，仍检查学校时段和范围')
-    mode.add_argument('--dry-run', action='store_true', help='只查询和校验，不提交（默认）')
+    mode.add_argument('--submit', action='store_true', help='立即尝试真实打卡，仅支持普通平安打卡')
+    mode.add_argument('--dry-run', action='store_true', help='只查询班次，不发送位置（默认）')
     args = parser.parse_args()
     try:
         if args.status:

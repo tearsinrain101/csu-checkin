@@ -17,6 +17,7 @@ LABELS = {
     'window_closed': '超出执行时段，本次未打卡',
     'outside_period': '学校当前不允许打卡，未打卡',
     'out_of_range': '位置校验未通过，未打卡',
+    'unsupported_shift': '班次不支持自动提交，未发送位置，未打卡',
     'failed': '自动打卡失败，请检查',
 }
 

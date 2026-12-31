@@ -1,76 +1,32 @@
-import math
-import sys
-import tempfile
+import json
+import os
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import config  # noqa: E402
-from coordinates import (  # noqa: E402
-    RANDOM_POINT_RADIUS_M,
-    _local_point,
-    estimate_center,
-    random_point_within_radius,
-)
-
-
-class CenterClient:
-    def __init__(self, origin_lng, origin_lat, center_east, center_north, distances=None):
-        self.origin_lng = origin_lng
-        self.origin_lat = origin_lat
-        self.center_east = center_east
-        self.center_north = center_north
-        self.distances = iter(distances) if distances else None
-        self.calls = []
-
-    def check_range(self, lng, lat, dklb):
-        self.calls.append((lng, lat, dklb))
-        if self.distances:
-            distance = next(self.distances)
-        else:
-            east, north = _local_point(lng, lat, self.origin_lng, self.origin_lat)
-            distance = round(math.hypot(east - self.center_east, north - self.center_north))
-        return {"code": "200", "data": {"pcMi": distance}}
+import cloud_runner
+from coordinates import to_gcj02
 
 
 class CoordinateTests(unittest.TestCase):
-    def test_estimate_center_from_rounded_distances(self):
-        origin = (112.936833, 28.157238)
-        expected = (-175.0, 85.0)
-        client = CenterClient(*origin, *expected)
+    def test_configured_coordinates(self):
+        self.assertEqual(to_gcj02(110, 30, "gcj02"), (110, 30))
 
-        center = estimate_center(client, *origin)
+    def test_local_conversion(self):
+        for system in ("bd09", "wgs84"):
+            lng, lat = to_gcj02(110, 30, system)
+            self.assertNotEqual((lng, lat), (110, 30))
+            self.assertAlmostEqual(lng, 110, delta=0.02)
+            self.assertAlmostEqual(lat, 30, delta=0.02)
 
-        actual = _local_point(*center, *origin)
-        self.assertAlmostEqual(actual[0], expected[0], delta=2)
-        self.assertAlmostEqual(actual[1], expected[1], delta=2)
-        self.assertEqual(len(client.calls), 3)
+    def test_cloud_query_does_not_export_location(self):
+        for settings in ({}, {"lng": 110, "lat": 30, "dkdz": "demo"}):
+            with patch.dict(os.environ, clear=True), patch.object(cloud_runner.runner, "write_json"), patch.object(cloud_runner, "mask"):
+                cloud_runner.prepare(json.dumps(dict(credentials=dict(username="u", password="p"), settings=settings)))
+                self.assertEqual(dict(os.environ), {"CHECKIN_DKLB": "PA"})
 
-    def test_estimate_center_rejects_inconsistent_distances(self):
-        origin = (112.936833, 28.157238)
-        client = CenterClient(*origin, 0, 0, distances=(100, 200, 300))
-
-        with self.assertRaisesRegex(ValueError, "残差过大"):
-            estimate_center(client, *origin)
-
-    def test_random_point_uses_100_metre_radius(self):
-        lng, lat = random_point_within_radius(112.936833, 28.157238)
-        east, north = _local_point(lng, lat, 112.936833, 28.157238)
-
-        self.assertLessEqual(math.hypot(east, north), RANDOM_POINT_RADIUS_M + 0.01)
-
-    def test_center_cache_matches_source_metadata(self):
-        with tempfile.TemporaryDirectory() as directory:
-            original_file = config.CENTER_FILE
-            config.CENTER_FILE = str(Path(directory) / ".checkin-center.json")
-            try:
-                config.save_center(112.9, 28.1, "gcj02", "PA", 112.8, 28.2)
-                self.assertEqual(config.load_center(112.9, 28.1, "gcj02", "PA"), (112.8, 28.2))
-                self.assertIsNone(config.load_center(112.9, 28.1001, "gcj02", "PA"))
-            finally:
-                config.CENTER_FILE = original_file
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_cloud_submit_keeps_configuration(self):
+        with patch.dict(os.environ, clear=True), patch.object(cloud_runner.runner, "write_json"), patch.object(cloud_runner, "mask"):
+            raw = dict(credentials=dict(username="u", password="p"), settings=dict(lng=110, lat=30))
+            cloud_runner.prepare(json.dumps(raw), submit=True)
+            self.assertEqual(os.environ["CHECKIN_LNG"], "110.0")
+            self.assertEqual(os.environ["CHECKIN_LAT"], "30.0")

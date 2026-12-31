@@ -45,7 +45,7 @@ class MailTests(unittest.TestCase):
 
     def test_success_and_unconfirmed_are_distinct(self):
         for phase, text in [('submitted', '打卡成功'), ('submitted_unconfirmed', '尚未确认'),
-                            ('window_closed', '未打卡'), ('out_of_range', '未打卡')]:
+                            ('window_closed', '未打卡'), ('out_of_range', '未打卡'), ('unsupported_shift', '未发送位置')]:
             state = {'phase': phase, 'password': 'not-for-email', 'message': 'private-detail'}
             message = mail.build_message('sender@example.com', 'target@example.com', state,
                                          event='schedule', job_status='success', run_url='https://github.com/example/repo/actions/runs/1')

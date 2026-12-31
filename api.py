@@ -50,7 +50,10 @@ class CheckinClient:
 
     def _post_des(self, url, payload):
         self.last_http_status = None
-        response = self.session.post(url, data=des_encrypt(payload, self.casual), timeout=20)
+        self.sent_cookie = None
+        response = self.session.post(url, data=des_encrypt(payload, self.casual), timeout=20,
+                                     allow_redirects=False)
+        self.sent_cookie = bool(response.request.headers.get("Cookie"))
         self.last_http_status = response.status_code
         return _decode(response)
 
@@ -62,9 +65,12 @@ class CheckinClient:
         """校验坐标是否在打卡范围内。"""
         return self._post_des(QXJ_URL + "/qxj-padkglxx/jcqqwzsjsfndk", {"paramsData": {"jd": lng, "wd": lat, "dklb": dklb}})
 
-    def submit(self, lng, lat, dkbc, dkdz="", *, dk_nonce=None):
+    def submit(self, lng, lat, dkbc, dkdz="", *, dk_nonce=None, manual_at_ms=None):
         """只传递本次班次查询返回的打卡凭据，不在客户端生成或持久化。"""
         payload = {"jd": lng, "wd": lat, "dkbc": dkbc, "dkdz": dkdz}
         if dk_nonce:
             payload["dkNonce"] = dk_nonce
+        if manual_at_ms is not None:
+            # 本人报告的位置，精度未知。绝不标记为设备定位。
+            payload.update(dwly="manual", accuracy=-1, dwsj=manual_at_ms)
         return self._post_des(QXJ_URL + "/qxj-padkglxx/xspadk", payload)

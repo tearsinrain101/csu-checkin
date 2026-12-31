@@ -178,6 +178,27 @@ def submit_summary(http, result, issue=None, *, action='提交'):
     return prefix + f'业务码={numeric}，{hint}'
 
 
+def manual_location(data, received_ms, current_ms):
+    stamp = os.environ.get('CHECKIN_MANUAL_AT')
+    if not stamp:
+        return {}
+    reported = datetime.fromisoformat(stamp)
+    if reported.tzinfo is None:
+        raise ValueError('位置确认时间缺少时区')
+    reported_ms = int(reported.timestamp() * 1000)
+    if not 0 <= current_ms - reported_ms < 240000:
+        raise ValueError('本人位置确认已过期')
+    server_ms = int(data.get('fwqsj') or received_ms)
+    if abs(server_ms - received_ms) > 60000:
+        raise ValueError('学校时间与运行环境差异过大')
+    return {'manual_at_ms': reported_ms + (server_ms - received_ms)}
+
+
+def cookie_status(client):
+    sent = getattr(client, 'sent_cookie', None)
+    return '有' if sent is True else '无' if sent is False else '未知'
+
+
 def run_once(submit=False, *, scheduled_day=None):
     load_environment()
     dklb = os.environ.get('CHECKIN_DKLB') or 'PA'
@@ -199,7 +220,8 @@ def run_once(submit=False, *, scheduled_day=None):
         log(submit_summary(getattr(client, 'last_http_status', None), info, action='班次查询'))
         raise RuntimeError('班次查询失败，未提交。')
     data = info['data']
-    log('已取得班次查询结果。')
+    received_ms = time.time_ns() // 1000000
+    log('已取得班次查询结果。请求 Cookie=' + cookie_status(client))
     limit = scheduled_limit(scheduled_day)
     if limit and limit['phase'] == 'window_closed':
         return limit
@@ -228,7 +250,7 @@ def run_once(submit=False, *, scheduled_day=None):
         if not true(checked['data'].get('canDk')):
             return {'phase': 'out_of_range', 'message': '配置坐标未通过学校范围校验，未提交。'}
     else:
-        log('学校返回普通平安打卡类型，按官方页面流程直接上报实际位置，不调用留校范围接口。')
+        log('普通平安打卡使用配置位置，不调用留校范围接口。')
     if not submit:
         return {'phase': 'dry_run', 'message': '查询及所需校验通过；检查模式未提交。'}
     # 必须在请求发出前落盘；只有到达此处，中断后才存在重复上报风险。
@@ -236,13 +258,18 @@ def run_once(submit=False, *, scheduled_day=None):
     if limit:
         return limit
     day = scheduled_day or now().date().isoformat()
+    extra = manual_location(data, received_ms, time.time_ns() // 1000000)
+    if extra and not nonce:
+        raise RuntimeError('未取得本次打卡票据，停止手动确认提交。')
+    log('位置来源：本人确认，精度未知。' if extra else '位置来源：配置，无实时定位。')
     write_json(STATE, {'date': day, 'phase': 'submitting'})
     if scheduled_day and dot_closed(now()):
         return {'phase': 'window_closed', 'message': '提交前计划复核未通过，未发出请求。'}
     result, issue = None, None
+    started = time.monotonic()
     try:
         result = client.submit(lng, lat, data['dkbc'], dkdz=os.environ.get('CHECKIN_DKDZ', ''),
-                               dk_nonce=nonce)
+                               dk_nonce=nonce, **extra)
     except requests.Timeout:
         issue = '请求超时'
     except requests.RequestException:
@@ -250,11 +277,13 @@ def run_once(submit=False, *, scheduled_day=None):
     except ValueError:
         issue = '响应无法解析'
     accepted = isinstance(result, dict) and str(result.get('code')) == '200'
+    log(f'提交耗时 {round((time.monotonic()-started)*1000)} 毫秒，请求 Cookie=' + cookie_status(client))
     if not accepted:
         log(submit_summary(getattr(client, 'last_http_status', None), result, issue))
     # 提交只执行一次；后续请求仅用于确认学校确实记录为已打卡。
     seen_unchecked = False
     for attempt in range(3):
+        label = f'第 {attempt+1} 次只读复查'
         if day and now().date().isoformat() != day:
             break
         try:
@@ -265,12 +294,20 @@ def run_once(submit=False, *, scheduled_day=None):
                 details = confirmation.get('data')
                 if isinstance(details, dict):
                     if true(details.get('sfydk')):
+                        log(label + '：已打卡')
                         return {'phase': 'submitted' if accepted else 'already_checked',
                                 'message': '只读复查确认学校已记录今日打卡。'}
                     if str(details.get('sfydk')).lower() in {'0','false'}:
                         seen_unchecked = True
+                        log(label + '：未打卡')
+                    else:
+                        log(label + '：状态不明')
+                else:
+                    log(label + '：响应缺少数据')
+            else:
+                log(submit_summary(client.last_http_status, confirmation, action=label))
         except (requests.RequestException, ValueError):
-            pass
+            log(label + '：请求或解析失败')
         if attempt < 2:
             time.sleep(1)
     reason = '复查时学校仍显示未打卡' if seen_unchecked else '未能取得当日有效复查结果'

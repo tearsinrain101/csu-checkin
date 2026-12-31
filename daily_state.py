@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 TERMINAL = {'submitted', 'already_checked', 'submitted_unconfirmed'}
-PHASES = TERMINAL | {'failed', 'outside_period', 'out_of_range', 'window_closed'}
+PHASES = TERMINAL | {'failed', 'outside_period', 'out_of_range', 'unsupported_shift', 'window_closed'}
 
 
 def read(path):

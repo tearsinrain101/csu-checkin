@@ -109,6 +109,7 @@ class LocalRunnerTests(unittest.TestCase):
                     'CHECKIN_DKLB':'PA', 'CHECKIN_DKDZ':''}), \
                     patch.object(runner,'load_environment'), patch.object(runner,'write_json') as write, \
                     patch.object(runner,'log') as log, patch.object(runner,'get_auth',return_value=('test','test')), \
+                    patch('api.time_ns', return_value=1798719180123456789), \
                     patch.object(runner.CheckinClient,'_post_des',autospec=True,side_effect=replies) as post:
                 result = runner.run_once(submit=True)
                 self.assertEqual(result['phase'],'submitted')
@@ -118,7 +119,7 @@ class LocalRunnerTests(unittest.TestCase):
                 self.assertTrue(send.args[1].endswith('/xspadk'))
                 self.assertEqual(query.args[1],confirm.args[1])
                 expected = dict(jd=110.0, wd=30.0, dkdz='', dkbc=shift,
-                                dwly='configured', accuracy=-1)
+                                dwly='configured', accuracy=-1, dwsj=1798719180123)
                 if ticket:
                     expected['dkNonce'] = ticket
                     self.assertNotIn(ticket,str((write.call_args_list,log.call_args_list,result)))

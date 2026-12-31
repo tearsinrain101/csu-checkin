@@ -16,17 +16,12 @@ def mask(value):
         print('::add-mask::' + escaped, flush=True)
 
 
-def prepare(raw):
+def prepare(raw, *, submit=False):
     bundle = json.loads(raw)
     credentials, cookies = bundle['credentials'], bundle.get('cookies', [])
-    business, settings = bundle.get('business', {}), bundle['settings']
+    business, settings = bundle.get('business', {}), bundle.get('settings', {})
     if not credentials.get('username') or not credentials.get('password'):
         raise ValueError('缺少账号配置')
-    lng, lat = float(settings['lng']), float(settings['lat'])
-    if not (-180 <= lng <= 180 and -90 <= lat <= 90):
-        raise ValueError('坐标不合法')
-    if settings.get('coord', 'gcj02') not in ('gcj02', 'wgs84', 'bd09'):
-        raise ValueError('坐标系不合法')
     for value in (*credentials.values(), *business.values()):
         mask(value)
     for cookie in cookies:
@@ -34,9 +29,17 @@ def prepare(raw):
     runner.write_json(runner.ROOT / '.local-credentials.json', credentials)
     runner.write_json(runner.ROOT / '.cas-session.json', cookies)
     runner.write_json(runner.ROOT / 'checkin_config.json', business)
-    for key, value in (('LNG', lng), ('LAT', lat), ('COORD', settings.get('coord', 'gcj02')),
-                       ('DKLB', settings.get('dklb', 'PA')), ('DKDZ', settings.get('dkdz', ''))):
-        os.environ['CHECKIN_' + key] = str(value)
+    os.environ['CHECKIN_DKLB'] = str(settings.get('dklb', 'PA'))
+    if submit:
+        lng, lat = float(settings['lng']), float(settings['lat'])
+        if not (-180 <= lng <= 180 and -90 <= lat <= 90):
+            raise ValueError('坐标不合法')
+        coord = settings.get('coord', 'gcj02')
+        if coord not in ('gcj02', 'wgs84', 'bd09'):
+            raise ValueError('坐标系不合法')
+        for key, value in (('LNG', lng), ('LAT', lat),
+                           ('COORD', coord), ('DKDZ', settings.get('dkdz', ''))):
+            os.environ['CHECKIN_' + key] = str(value)
 
 
 def main():
@@ -53,7 +56,7 @@ def main():
         return 1
     try:
         try:
-            prepare(raw)
+            prepare(raw, submit='--scheduled' in sys.argv or '--submit' in sys.argv)
         except (ValueError, TypeError, KeyError):
             print('CHECKIN_AUTH_JSON 格式或必需字段不正确。')
             return 1

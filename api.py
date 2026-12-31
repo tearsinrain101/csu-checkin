@@ -62,10 +62,6 @@ class CheckinClient:
         """查询打卡班次，返回接口 data 字段。"""
         return self._post_des(QXJ_URL + "/qxj-padkglxx/queryKqDkbc", {"paramsData": {"dklb": dklb}})
 
-    def check_range(self, lng, lat, dklb=DKLB_DEFAULT):
-        """校验坐标是否在打卡范围内。"""
-        return self._post_des(QXJ_URL + "/qxj-padkglxx/jcqqwzsjsfndk", {"paramsData": {"jd": lng, "wd": lat, "dklb": dklb}})
-
     def submit(self, lng, lat, dkbc, dkdz="", *, dk_nonce=None, manual_at_ms=None):
         """只传递本次班次查询返回的打卡凭据，不在客户端生成或持久化。"""
         payload = {"jd": lng, "wd": lat, "dkbc": dkbc, "dkdz": dkdz}

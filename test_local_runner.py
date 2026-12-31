@@ -117,7 +117,8 @@ class LocalRunnerTests(unittest.TestCase):
                 self.assertIs(confirm.args[0],query.args[0])
                 self.assertTrue(send.args[1].endswith('/xspadk'))
                 self.assertEqual(query.args[1],confirm.args[1])
-                expected = dict(jd=110.0, wd=30.0, dkdz='', dkbc=shift)
+                expected = dict(jd=110.0, wd=30.0, dkdz='', dkbc=shift,
+                                dwly='configured', accuracy=-1)
                 if ticket:
                     expected['dkNonce'] = ticket
                     self.assertNotIn(ticket,str((write.call_args_list,log.call_args_list,result)))

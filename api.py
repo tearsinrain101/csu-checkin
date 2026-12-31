@@ -73,4 +73,7 @@ class CheckinClient:
         if manual_at_ms is not None:
             # 本人报告的位置，精度未知。绝不标记为设备定位。
             payload.update(dwly="manual", accuracy=-1, dwsj=manual_at_ms)
+        else:
+            # 长期配置没有当晚的测量时间。明确来源和未知精度，不生成定位时间。
+            payload.update(dwly="configured", accuracy=-1)
         return self._post_des(QXJ_URL + "/qxj-padkglxx/xspadk", payload)

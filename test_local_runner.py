@@ -1,7 +1,7 @@
 from datetime import datetime
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import local_runner as runner
 
@@ -27,13 +27,12 @@ class LocalRunnerTests(unittest.TestCase):
         done = {'date': '2026-10-23', 'phase': 'submitted'}
         self.assertEqual(runner.make_plan(current, done), done)
 
-    def invoke(self, *, submit=False, can=True, kdk=True, already=0, confirmed=True, lx=None, dklb='PA', submit_error=None):
+    def invoke(self, *, submit=False, kdk=True, already=0, confirmed=True, lx=3, dklb='PA', submit_error=None):
         client = Mock()
         initial = {'code': '200', 'data': {'dkbc': 'test-shift', 'kdk': kdk, 'sfydk': already}}
         if lx is not None:
             initial['data']['lx'] = lx
         client.query_dkbc.side_effect = [initial] + [{'code': '200', 'data': {'sfydk': int(confirmed)}}] * 3
-        client.check_range.return_value = {'code': '200', 'data': {'canDk': can}}
         client.submit.return_value = {'code': '200'}
         client.submit.side_effect = submit_error
         with patch.dict(os.environ, {'CHECKIN_LNG': '110.0', 'CHECKIN_LAT': '30.0', 'CHECKIN_COORD': 'gcj02', 'CHECKIN_DKLB': dklb}), \
@@ -42,44 +41,31 @@ class LocalRunnerTests(unittest.TestCase):
             result = runner.run_once(submit=submit)
         return result, client
 
-    def test_dry_run_checks_supplied_coordinates_and_never_submits(self):
-        result, client = self.invoke()
-        self.assertEqual(result['phase'], 'dry_run')
-        client.check_range.assert_called_once_with(110.0, 30.0, 'PA')
-        client.submit.assert_not_called()
+    def test_query_only_sends_category(self):
+        for lx in (None, 2, 3, 99):
+            with self.subTest(lx=lx), patch.object(runner, 'to_gcj02') as convert:
+                result, client = self.invoke(lx=lx)
+                self.assertEqual(result['phase'], 'dry_run')
+                convert.assert_not_called()
+                self.assertEqual(client.method_calls, [call.query_dkbc('PA')])
 
-    def test_range_failure_never_submits(self):
-        result, client = self.invoke(submit=True, can=False)
-        self.assertEqual(result['phase'], 'out_of_range')
-        client.submit.assert_not_called()
+    def test_unsupported_shift_sends_no_location(self):
+        for category, lx in [('PA', 2), ('LX', 3), ('LX', 2), ('PA', None), ('PA', ''), ('PA', 99)]:
+            with self.subTest(category=category, lx=lx), patch.object(runner, 'to_gcj02') as convert:
+                result, client = self.invoke(submit=True, lx=lx, dklb=category)
+                self.assertEqual(result['phase'], 'unsupported_shift')
+                convert.assert_not_called()
+                self.assertEqual(client.method_calls, [call.query_dkbc(category)])
 
-    def test_regular_pa_does_not_use_inapplicable_range_endpoint(self):
+    def test_regular_pa_only_queries_submits_and_confirms(self):
         for lx in (0, 1, 3, '3'):
             with self.subTest(lx=lx):
-                result, client = self.invoke(submit=True, can=False, lx=lx)
+                result, client = self.invoke(submit=True, lx=lx)
                 self.assertEqual(result['phase'], 'submitted')
-                client.check_range.assert_not_called()
-                client.submit.assert_called_once_with(110.0, 30.0, 'test-shift', dkdz='', dk_nonce=None)
-
-    def test_regular_pa_dry_run_never_submits(self):
-        result, client = self.invoke(lx=3, can=False)
-        self.assertEqual(result['phase'], 'dry_run')
-        client.check_range.assert_not_called()
-        client.submit.assert_not_called()
-
-    def test_stay_on_campus_still_enforces_range(self):
-        result, client = self.invoke(submit=True, lx=2, dklb='LX', can=False)
-        self.assertEqual(result['phase'], 'out_of_range')
-        client.check_range.assert_called_once_with(110.0, 30.0, 'LX')
-        client.submit.assert_not_called()
-
-    def test_unknown_pa_type_still_enforces_range(self):
-        for lx in (None, '', 99):
-            with self.subTest(lx=lx):
-                result, client = self.invoke(submit=True, lx=lx, can=False)
-                self.assertEqual(result['phase'], 'out_of_range')
-                client.check_range.assert_called_once_with(110.0, 30.0, 'PA')
-                client.submit.assert_not_called()
+                self.assertEqual(client.method_calls, [
+                    call.query_dkbc('PA'),
+                    call.submit(110.0, 30.0, 'test-shift', dkdz='', dk_nonce=None),
+                    call.query_dkbc('PA')])
 
     def test_already_checked_never_submits(self):
         result, client = self.invoke(submit=True, already='1')

@@ -14,6 +14,10 @@ on:
         description: '正式打卡填写原定北京时间 YYYY-MM-DD 20:13'
         type: string
         required: false
+      manual_at:
+        description: '可选，仅限本人刚确认配置位置属实，填实际确认时间 YYYY-MM-DDTHH:MM:SS+08:00，否则留空'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -105,6 +109,7 @@ jobs:
         if: inputs.mode == 'dot' && steps.plan.outcome == 'success' && steps.guard.outputs.skip == 'false'
         env:
           CHECKIN_DISPATCH_MODE: dot
+          CHECKIN_MANUAL_AT: ${{ inputs.manual_at }}
           DOT_PLANNED_BJT: ${{ inputs.planned_bjt }}
           CHECKIN_DAY: ${{ steps.day.outputs.date }}
           CHECKIN_AUTH_JSON: ${{ secrets.CHECKIN_AUTH_JSON }}

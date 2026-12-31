@@ -80,6 +80,9 @@ def make_plan(current, previous, choose=secrets.randbelow):
     start, end = window(current)
     if previous.get('date') == date and previous.get('phase') in NO_RESUBMIT:
         return previous
+    if os.environ.get('CHECKIN_MANUAL_AT'):
+        # 位置确认时效短，仍遵守计划起点和全部提交保护。
+        return {'date': date, 'planned_at': max(start, current).isoformat(), 'phase': 'planned'}
     if previous.get('date') == date and previous.get('planned_at'):
         selected = datetime.fromisoformat(previous['planned_at'])
         if start <= selected <= max(end, current):
@@ -258,9 +261,13 @@ def run_once(submit=False, *, scheduled_day=None):
     if limit:
         return limit
     day = scheduled_day or now().date().isoformat()
-    extra = manual_location(data, received_ms, time.time_ns() // 1000000)
+    try:
+        extra = manual_location(data, received_ms, time.time_ns() // 1000000)
+    except (ValueError, OverflowError, TypeError):
+        log('位置确认已过期、时间格式错误或校时异常，未提交。请本人核实。')
+        return {'phase': 'failed', 'message': '位置确认时间校验失败，未提交。'}
     if extra and not nonce:
-        raise RuntimeError('未取得本次打卡票据，停止手动确认提交。')
+        return {'phase': 'failed', 'message': '未取得本次打卡票据，停止手动确认提交。'}
     log('位置来源：本人确认，精度未知。' if extra else '位置来源：配置，无实时定位。')
     write_json(STATE, {'date': day, 'phase': 'submitting'})
     if scheduled_day and dot_closed(now()):
